@@ -1,0 +1,166 @@
+# laravel-closure-table
+
+Closure table hierarchies for [Laravel for Rust](https://crates.io/crates/laravel-rust) models: a
+port of [`franzose/closure-table`](https://github.com/franzose/ClosureTable) (v6).
+
+A tree model keeps `parent_id` and `position` on its own table (an adjacency list) and every
+ancestor/descendant pair, with its depth, in a closure table. Reads become one indexed query at
+any depth, and every write keeps both tables in sync inside one transaction.
+
+- Ancestors, descendants, children and siblings as the model's own query builder, so you can add
+  conditions, eager loads or pagination before running them.
+- Create, move (with the whole subtree), reorder and delete nodes; positions stay contiguous.
+- Nest flat lists into trees that serialize with a `children` array.
+- A migration helper and a migration stub.
+
+## Installation
+
+```toml
+[dependencies]
+laravel = { package = "laravel-rust", version = "0.1", features = ["database-sqlite"] }
+laravel-closure-table = { git = "…" } # not published yet
+```
+
+The crate uses whichever database driver your application enables on `laravel`. To build it on
+its own, enable one of its `database-sqlite`, `database-postgres` or `database-mysql` features.
+
+## Migration
+
+`create_tree_tables` creates the node table (with `id`, `parent_id` and `position`) and its
+closure table; `MIGRATION_STUB` holds the same file ready to copy, as the PHP package's
+`closuretable:make` writes it.
+
+```rust
+// database/migrations/2026_12_01_000000_create_categories_table.rs
+pub async fn migrate(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+    laravel_closure_table::create_tree_tables(tx, "categories", "category_closure", |table| {
+        table.string("name");
+    })
+    .await
+}
+```
+
+For an existing table, add the node columns with `node_columns(table, "categories")` and create
+the closure table with `create_closure_table(tx, "category_closure", "categories")`.
+
+The closure table has `ancestor`, `descendant` and `depth`, unique on the pair, and both columns
+cascade the node's deletes. `parent_id` cascades too, so deleting a row removes its subtree.
+
+## Model
+
+```rust
+use laravel::model::{Column, model};
+use laravel_closure_table::ClosureTable;
+
+#[model]
+pub struct Category {
+    pub id: i64,
+    pub name: String,
+    pub parent_id: Option<i64>,
+    #[default]
+    pub position: i64,
+}
+
+impl ClosureTable for Category {
+    const CLOSURE_TABLE: &'static str = "category_closure";
+    const PARENT_ID: Column<Self, Option<i64>> = Category::parent_id;
+    const POSITION: Column<Self, i64> = Category::position;
+}
+```
+
+`ANCESTOR`, `DESCENDANT` and `DEPTH` name the closure table's columns if yours differ. The key
+may be any model key type (`i64`, `Uuid`, `Ulid`, `String`); the closure columns hold the same.
+
+## Usage
+
+```rust
+use laravel_closure_table::{ClosureTable, NewNode};
+
+async fn example() -> laravel::Result<()> {
+    // Create: under a parent (or `None` for a root), at a position (or `None` to append).
+    let books = Category::create_node(Category::create().name("Books"), None, None).await?;
+    let fiction = Category::create_node(Category::create().name("Fiction"), Some(books.id), None).await?;
+    let poetry = Category::create_node(Category::create().name("Poetry"), Some(books.id), Some(0)).await?;
+
+    // Or a whole tree at once.
+    Category::create_tree(
+        vec![NewNode::new(Category::create().name("Music"))
+            .children([NewNode::new(Category::create().name("Jazz"))])],
+        None,
+    )
+    .await?;
+
+    // Queries are `Builder<Category>`: add clauses, then run them.
+    let parents = fiction.ancestors().get().await?;
+    let subtree = books.descendants().filter(Category::name.contains("o")).count().await?;
+    let first = books.first_child().first().await?; // Poetry
+    let next = poetry.next_sibling().first().await?; // Fiction
+    let depth = fiction.depth().await?; // 1
+
+    // Move a node with its subtree, reorder, or make it a root.
+    let mut fiction = fiction;
+    fiction.move_to(Some(0), Some(poetry.id)).await?; // under Poetry, first
+    fiction.make_root(None).await?; // last root
+
+    // Nested trees serialize as the model plus `children`.
+    let tree = Category::tree().await?;
+    let json = serde_json::to_string(&tree)?;
+
+    // Delete the descendants, or the node with them.
+    books.delete_subtree(true).await?;
+    Ok(())
+}
+```
+
+Writes run in a transaction on the model's connection with bound values, and refuse moves that
+would break the tree with `laravel_closure_table::Error` (`422`) or a missing parent (`404`):
+
+```rust
+let error = node.move_to(Some(0), Some(child_id)).await.unwrap_err();
+assert_eq!(
+    error.downcast_ref::<laravel_closure_table::Error>(),
+    Some(&laravel_closure_table::Error::MoveUnderDescendant),
+);
+```
+
+Queries read the node's parent and position from the struct. `move_to`, `add_sibling` and
+`refresh_node` refresh it; refresh other copies of a node that a write moved.
+
+## Comparison with `franzose/closure-table`
+
+| PHP (`Entity`) | Rust (`ClosureTable`) | Notes |
+| --- | --- | --- |
+| `class Category extends Entity`, `$closure` model | `impl ClosureTable for Category` with `CLOSURE_TABLE`, `PARENT_ID`, `POSITION` | No closure model: the closure table is written with the query builder. Column names are constants. |
+| `closuretable:make` command | `create_tree_tables`, `node_columns`, `create_closure_table`, `MIGRATION_STUB` | Generates no model file. |
+| `isRoot()`, `isParent()` | `is_root()`, `has_children().await` | |
+| `getParent()`, `parent()` | `parent().await` | |
+| `ancestors()`, `ancestorsWithSelf()`, `ancestorsOf($id)`, `ancestorsWithSelfOf($id)` | `ancestors()`, `ancestors_with_self()`, `ancestors_of(&id)`, `ancestors_with_self_of(&id)` | Builders; `getAncestors`, `countAncestors`, `hasAncestors`, `getAncestorsWhere` are `.get()`, `.count()`, `.exists()`, `.filter(..)` on them. |
+| `descendants*()` and `getDescendants*` | `descendants()`, `descendants_with_self()`, `descendants_of(&id)`, `descendants_with_self_of(&id)` | Same. Filtered with a key subquery instead of a join, so no closure columns leak into the model's columns. |
+| `getAncestorsTree()`, `getDescendantsTree()` | `ancestors_tree()`, `descendants_tree()` | |
+| `children()`, `getChildren()`, `countChildren()`, `hasChildren()` | `children()`, `children_of(&id)` | Ordered by position. |
+| `childAt`, `firstChild`, `lastChild`, `childrenRange` | `child_at`, `first_child`, `last_child`, `children_range(from, Option<to>)` | Run with `.first()` / `.get()`. |
+| `siblings`, `neighbors`, `siblingAt`, `firstSibling`, `lastSibling`, `prevSibling(s)`, `nextSibling(s)`, `siblingsRange` | same names in snake case | Siblings exclude the node by key rather than by position. `*Of($id)` variants: load the node first. |
+| — | `depth()`, `is_ancestor_of(&id)`, `is_descendant_of(&id)`, `roots()` | Answered from the closure table. `getRoots()` is `roots().get()`. |
+| `addChild`, `addChildren`, `addSibling`, `addSiblings` | `add_child`, `add_children`, `add_sibling` | `add_children` is one transaction. For several siblings, `add_children` on their parent. |
+| `moveTo($position, $parent)`, `makeRoot($position)` | `move_to(Option<position>, Option<parent>)`, `make_root(Option<position>)` | `None` appends. Uses the stored slot, not the possibly stale struct. Errors are typed instead of `InvalidArgumentException`. |
+| `save()` with `parent_id` / `position` changed | `create_node(create, parent, position)` / `move_to` | The model's own `create`/`update` don't touch the closure table: use these. |
+| `createFromArray($tree)` | `create_tree(Vec<NewNode<_>>, parent)` | |
+| `removeChild($position, $force)`, `removeChildren($from, $to, $force)` | `remove_child(position)`, `remove_children(from, Option<to>)` | Delete the child's subtree too (PHP leaves grandchildren orphaned as roots via `ON DELETE SET NULL`). |
+| `deleteSubtree($withSelf, $force)` | `delete_subtree(with_self)` | Hard deletes: laravel-rust models have no soft deletes. Closes the gap among siblings. |
+| `Collection::toTree()`, `getChildAt`, `getFirstChild`, `getLastChild`, `hasChildren` | `to_tree(models)`, `Node::child_at`, `first_child`, `last_child`, `has_children`, `flatten` | `Node { model, children }` serializes flat, with `children`. |
+| `getTree()`, `getTreeWhere()`, `getTreeByQuery()` | `tree()`, `tree_of(query)` | |
+| `real_depth` column (deprecated) | — | `depth()` reads the closure table. |
+| Eloquent model events on moves | — | Writes go through the query builder, so `Updated`/`Deleted` aren't dispatched for moved or deleted rows. |
+
+Positions follow the PHP rules: a requested position is clamped to `0..=last + 1` (to the last
+slot when reordering under the same parent), inserting shifts the following siblings up, and
+moving away or deleting shifts them down.
+
+## Development
+
+```sh
+scripts/check
+```
+
+runs formatting, clippy (pedantic, `-D warnings`), the integration tests on in-memory SQLite,
+doctests and docs. See [AGENTS.md](AGENTS.md) for the conventions.

@@ -1,0 +1,9 @@
+// A tree of {{ table }} with its closure table, {{ closure }}.
+// The model implements `laravel_closure_table::ClosureTable` with
+// `CLOSURE_TABLE = "{{ closure }}"`, `PARENT_ID` and `POSITION`.
+pub async fn migrate(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+    laravel_closure_table::create_tree_tables(tx, "{{ table }}", "{{ closure }}", |table| {
+        table.string("name");
+    })
+    .await
+}
