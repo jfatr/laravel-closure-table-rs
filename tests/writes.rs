@@ -109,6 +109,7 @@ async fn creating_under_a_missing_parent_writes_nothing() {
                 Some(&Error::ParentNotFound("999".into()))
             );
             assert_eq!(slots().await, before);
+            assert_consistent().await;
         })
         .await;
 }
@@ -162,6 +163,7 @@ async fn moving_under_itself_or_a_descendant_is_refused() {
                 Some(&Error::ParentNotFound("404".into()))
             );
             assert_eq!((slots().await, closure_rows().await), before);
+            assert_consistent().await;
         })
         .await;
 }
@@ -340,6 +342,7 @@ async fn add_children_rolls_back_every_move_when_one_fails() {
             let error = parent.add_children(&mut children, None).await.unwrap_err();
             assert_eq!(tree_error(&error), Some(&Error::MoveUnderDescendant));
             assert_eq!((slots().await, closure_rows().await), before);
+            assert_consistent().await;
         })
         .await;
 }
@@ -418,6 +421,7 @@ async fn remove_child_and_remove_children_by_position() {
                 tree_error(&error),
                 Some(&Error::EmptyRange { from: 3, to: 1 })
             );
+            assert_consistent().await;
         })
         .await;
 }
@@ -429,6 +433,75 @@ async fn deleting_a_row_directly_cascades_to_its_subtree() {
             find(10).await.delete().await.unwrap();
             assert!(Entity::find(12).await.unwrap().is_none());
             assert_eq!(closure_rows_of(12).await, 0);
+            // The delete goes around the crate: the paths follow the cascade, but the siblings
+            // keep their positions, leaving the gap the README warns about.
+            assert_paths_consistent().await;
+            let positions: Vec<i64> = find(9)
+                .await
+                .children()
+                .get()
+                .await
+                .unwrap()
+                .iter()
+                .map(|child| child.position)
+                .collect();
+            assert_eq!(positions, [1, 2, 3]);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn delete_subtree_removes_a_chain_deeper_than_mysqls_cascade_limit() {
+    empty_app()
+        .scope(async || {
+            let root = create("Root", None).await.unwrap();
+            let mut parent = root.id;
+            for level in 1..=20 {
+                parent = create(&format!("Level {level}"), Some(parent))
+                    .await
+                    .unwrap()
+                    .id;
+            }
+            assert_eq!(root.delete_subtree(true).await.unwrap(), 21);
+            assert_eq!(Entity::query().count().await.unwrap(), 0);
+            assert!(closure_rows().await.is_empty());
+            assert_consistent().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn delete_subtree_removes_more_children_than_one_statement_binds() {
+    empty_app()
+        .scope(async || {
+            let root = create("Root", None).await.unwrap();
+            let sibling = create("Sibling", None).await.unwrap();
+            for index in 0..501 {
+                create(&format!("Child {index}"), Some(root.id))
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(root.delete_subtree(false).await.unwrap(), 501);
+            assert_eq!(
+                ids(&Entity::query().order_by("id").get().await.unwrap()),
+                [root.id, sibling.id]
+            );
+            assert_eq!(closure_rows_of(root.id).await, 1);
+            assert_consistent().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn delete_subtree_never_turns_the_doomed_nodes_into_roots() {
+    empty_app()
+        .scope(async || {
+            let root = create("Root", None).await.unwrap();
+            let leaf = create("Leaf 1", Some(root.id)).await.unwrap();
+            create("Leaf 2", Some(leaf.id)).await.unwrap();
+            assert_eq!(root.delete_subtree(true).await.unwrap(), 3);
+            assert_eq!(Entity::query().count().await.unwrap(), 0);
+            assert_consistent().await;
         })
         .await;
 }

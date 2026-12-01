@@ -17,6 +17,13 @@ pub enum Error {
     #[error("The parent node `{0}` doesn't exist.")]
     #[status(404)]
     ParentNotFound(String),
+    /// The create passed to [`create_node`](crate::ClosureTable::create_node) also created rows
+    /// under the new node (through a relation on the parent column), which the closure table
+    /// wouldn't hold. Create nested nodes with [`create_tree`](crate::ClosureTable::create_tree).
+    /// Responds with `422`.
+    #[error("A node's create can't create its children; use `create_tree`.")]
+    #[status(422)]
+    NestedChildren,
     /// A `from..=to` range of positions ends before it starts. Responds with `422`.
     #[error("The position range {from}..={to} is empty.")]
     #[status(422)]

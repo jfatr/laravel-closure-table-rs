@@ -55,10 +55,19 @@ pub async fn migrate(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Resul
 ```
 
 For an existing table, add the node columns with `node_columns(table, "categories")` and create
-the closure table with `create_closure_table(tx, "category_closure", "categories")`.
+the closure table with `create_closure_table(tx, "category_closure", "categories")`. The rows
+already there start as roots at position 0 with no paths: in the same migration, give each row
+its parent and a position (`0..n` under each parent), and insert its paths into the closure
+table: `(id, id, 0)` for itself, and `(ancestor, id, depth)` for each ancestor.
 
 The closure table has `ancestor`, `descendant` and `depth`, unique on the pair, and both columns
-cascade the node's deletes. `parent_id` cascades too, so deleting a row removes its subtree.
+cascade the node's deletes. `parent_id` cascades too, so deleting a row directly removes its
+subtree, but it leaves a gap among its siblings' positions, and MySQL stops a cascade after 15
+levels. Delete nodes with `delete_subtree`, which does neither.
+
+The helpers create big-integer keys (`id()` and `foreign_id`). For a `Uuid`, `Ulid` or `String`
+key, write the same columns with the schema builder's `foreign_uuid`, `foreign_ulid` or string
+columns.
 
 ## Model
 
@@ -86,7 +95,8 @@ impl ClosureTable for Category {
 ```
 
 `ANCESTOR`, `DESCENDANT` and `DEPTH` name the closure table's columns if yours differ. The key
-may be any model key type (`i64`, `Uuid`, `Ulid`, `String`); the closure columns hold the same.
+may be any model key type (`i64`, `Uuid`, `Ulid`, `String`); the closure columns hold the same,
+and the migration helpers only create the integer one (see [Migration](#migration)).
 
 ## Usage
 
@@ -140,6 +150,28 @@ assert_eq!(
 );
 ```
 
+`create_node` replaces the parent and position the create gives, and refuses a create that also
+creates rows under the new node (`NestedChildren`): nest nodes with `create_tree`. A create made
+through a `#[has_many]` relation on the parent column (`books.subcategories().create()`) still
+inserts under that relation's parent, which must exist, before the node moves where you asked.
+
+Writes lock the rows they decide from before reading them: the node, and the parent with its
+ancestors (every root at the top level). Concurrent writes under the same parent, or moves that
+could form a cycle together, run one after the other. Two writes that lock in a different order
+may end with the database's deadlock error and a rollback; retry them, for example with
+`transaction_with_attempts`. On PostgreSQL, two roots created at once on a table with no rows at
+all have nothing to lock and may share a position.
+
+On PostgreSQL, run every transaction that writes the tree at `READ COMMITTED` (the default), or
+every one at `SERIALIZABLE`. `REPEATABLE READ` and `SERIALIZABLE` keep the snapshot the
+transaction started with, even for locking reads, so a sibling another write committed since
+stays invisible and two writes may leave positions repeated or with a gap. `SERIALIZABLE` detects
+that conflict and rolls back only when every writer involved is `SERIALIZABLE`: one writer at
+`SERIALIZABLE` or `REPEATABLE READ` racing another at `READ COMMITTED` gets no such protection.
+This holds whether the level is set for the session or for an outer transaction. MySQL's
+`REPEATABLE READ`, its default, is fine: locking reads and updates there read the latest
+committed rows.
+
 Queries read the node's parent and position from the struct. `move_to`, `add_sibling` and
 `refresh_node` refresh it; refresh other copies of a node that a write moved.
 
@@ -158,12 +190,13 @@ Queries read the node's parent and position from the struct. `move_to`, `add_sib
 | `childAt`, `firstChild`, `lastChild`, `childrenRange` | `child_at`, `first_child`, `last_child`, `children_range(from, Option<to>)` | Run with `.first()` / `.get()`. |
 | `siblings`, `neighbors`, `siblingAt`, `firstSibling`, `lastSibling`, `prevSibling(s)`, `nextSibling(s)`, `siblingsRange` | same names in snake case | Siblings exclude the node by key rather than by position. `*Of($id)` variants: load the node first. |
 | — | `depth()`, `is_ancestor_of(&id)`, `is_descendant_of(&id)`, `roots()` | Answered from the closure table. `getRoots()` is `roots().get()`. |
-| `addChild`, `addChildren`, `addSibling`, `addSiblings` | `add_child`, `add_children`, `add_sibling` | `add_children` is one transaction. For several siblings, `add_children` on their parent. |
+| `addChild`, `addChildren`, `addSibling`, `addSiblings` | `add_child`, `add_children`, `add_sibling` | `add_children` is one transaction and updates the structs only once it commits. For several siblings, `add_children` on their parent. |
 | `moveTo($position, $parent)`, `makeRoot($position)` | `move_to(Option<position>, Option<parent>)`, `make_root(Option<position>)` | `None` appends. Uses the stored slot, not the possibly stale struct. Errors are typed instead of `InvalidArgumentException`. |
 | `save()` with `parent_id` / `position` changed | `create_node(create, parent, position)` / `move_to` | The model's own `create`/`update` don't touch the closure table: use these. |
 | `createFromArray($tree)` | `create_tree(Vec<NewNode<_>>, parent)` | |
+| `create()` with nested children | `create_node` refuses it with `NestedChildren` | A nested create would write rows the closure table doesn't hold: use `create_tree`. |
 | `removeChild($position, $force)`, `removeChildren($from, $to, $force)` | `remove_child(position)`, `remove_children(from, Option<to>)` | Delete the child's subtree too (PHP leaves grandchildren orphaned as roots via `ON DELETE SET NULL`). |
-| `deleteSubtree($withSelf, $force)` | `delete_subtree(with_self)` | Hard deletes: laravel-rust models have no soft deletes. Closes the gap among siblings. |
+| `deleteSubtree($withSelf, $force)` | `delete_subtree(with_self)` | Hard deletes: laravel-rust models have no soft deletes. Closes the gap among siblings, at any depth and size. |
 | `Collection::toTree()`, `getChildAt`, `getFirstChild`, `getLastChild`, `hasChildren` | `to_tree(models)`, `Node::child_at`, `first_child`, `last_child`, `has_children`, `flatten` | `Node { model, children }` serializes flat, with `children`. |
 | `getTree()`, `getTreeWhere()`, `getTreeByQuery()` | `tree()`, `tree_of(query)` | |
 | `real_depth` column (deprecated) | — | `depth()` reads the closure table. |

@@ -1,7 +1,7 @@
 #![allow(dead_code, missing_docs)]
 
 use laravel::db::{self, col};
-use laravel::model::{BelongsTo, Column, model};
+use laravel::model::{BelongsTo, Column, HasMany, model};
 use laravel::{Application, db::Migrations};
 use laravel_closure_table::ClosureTable;
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,6 +17,9 @@ pub struct Entity {
     /// The framework's own relation covers the parent: no crate method needed.
     #[belongs_to(foreign_key = "parent_id")]
     pub parent: BelongsTo<Option<Entity>>,
+    /// A native relation on the parent column, which a create can write through.
+    #[has_many(foreign_key = "parent_id")]
+    pub kids: HasMany<Entity>,
 }
 
 impl ClosureTable for Entity {
@@ -123,6 +126,24 @@ pub async fn closure_rows_of(descendant: i64) -> u64 {
 /// Check both invariants the crate maintains: the closure table holds exactly the paths the
 /// `parent_id` column implies, and each parent's children sit at positions `0..n`.
 pub async fn assert_consistent() {
+    assert_paths_consistent().await;
+    let mut positions: BTreeMap<Option<i64>, Vec<i64>> = BTreeMap::new();
+    for (_, parent, position) in slots().await {
+        positions.entry(parent).or_default().push(position);
+    }
+    for (parent, mut positions) in positions {
+        positions.sort_unstable();
+        let expected: Vec<i64> = (0..i64::try_from(positions.len()).unwrap()).collect();
+        assert_eq!(
+            positions, expected,
+            "positions under {parent:?} aren't contiguous"
+        );
+    }
+}
+
+/// Check that the closure table holds exactly the paths the `parent_id` column implies, for a
+/// write that goes around the crate and so leaves positions as they fall.
+pub async fn assert_paths_consistent() {
     let nodes = slots().await;
     let parents: BTreeMap<i64, Option<i64>> =
         nodes.iter().map(|(id, parent, _)| (*id, *parent)).collect();
@@ -136,17 +157,4 @@ pub async fn assert_consistent() {
         }
     }
     assert_eq!(closure_rows().await, expected, "closure table out of sync");
-
-    let mut positions: BTreeMap<Option<i64>, Vec<i64>> = BTreeMap::new();
-    for (_, parent, position) in nodes {
-        positions.entry(parent).or_default().push(position);
-    }
-    for (parent, mut positions) in positions {
-        positions.sort_unstable();
-        let expected: Vec<i64> = (0..i64::try_from(positions.len()).unwrap()).collect();
-        assert_eq!(
-            positions, expected,
-            "positions under {parent:?} aren't contiguous"
-        );
-    }
 }

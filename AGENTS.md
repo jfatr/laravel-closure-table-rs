@@ -38,7 +38,8 @@ every change against these rules.
 ## Tests and docs
 
 14. A bug fix comes with a regression test. Integration tests run a real laravel-rust application on in-memory
-    SQLite (`tests/common`), and every write test ends with `assert_consistent()`.
+    SQLite (`tests/common`), and every write test ends with `assert_consistent()`. A test of a write that goes
+    around the crate (a raw delete) ends with `assert_paths_consistent()` and asserts the positions it leaves.
 15. A change to the public API updates the README example and the comparison table.
 16. `Cargo.lock` stays committed, so CI and advisory checks are reproducible.
 17. `scripts/check` must pass: formatting, clippy with `-D warnings`, tests, doctests and docs with `-D warnings`.

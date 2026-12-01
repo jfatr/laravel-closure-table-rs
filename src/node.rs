@@ -3,8 +3,9 @@
 use crate::Error;
 use crate::access;
 use crate::tree::{NewNode, Node, to_tree};
-use laravel::db::{self, AnyConnection, Builder, Condition, Expr, Values, col};
+use laravel::db::{self, AnyConnection, Builder, Condition, Expr, Nullable, Value, Values, col};
 use laravel::model::{Column, Model};
+use std::collections::{BTreeMap, HashSet};
 use std::future::{Future, IntoFuture};
 use std::pin::Pin;
 
@@ -319,35 +320,45 @@ pub trait ClosureTable: Model {
     /// Run `create` and put the new row under `parent` (`None` for a root) at `position`, or
     /// after the last sibling when `position` is `None`. Returns the stored node.
     ///
-    /// `create` is any create of the model, such as `Category::create().name("Books")`; the
-    /// values it gives the parent and position columns are replaced. A position past the last
-    /// sibling appends, and a negative one prepends.
+    /// `create` is any create of the model, such as `Category::create().name("Books")` or
+    /// `create!(Category { name: "Books" })`; the parent and position it gives are replaced before
+    /// the insert. A create made through a `#[has_many]` relation on the parent column, such as
+    /// `books.subcategories().create()`, still inserts under that relation's parent, which must
+    /// exist, before the node moves to `parent`: the framework's relation overrides any value
+    /// set. A position past the last sibling appends, and a negative one prepends.
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::ParentNotFound`] when `parent` doesn't exist, or when the create or a
-    /// query fails. Nothing is written then.
-    fn create_node<C>(
-        create: C,
+    /// Fails with [`Error::ParentNotFound`] when `parent` doesn't exist, with
+    /// [`Error::NestedChildren`] when the create also creates rows under the new node (create those
+    /// with [`create_tree`](Self::create_tree)), or when the create or a query fails. Nothing is
+    /// written then.
+    fn create_node(
+        create: Self::Create,
         parent: Option<Self::Key>,
         position: Option<i64>,
     ) -> impl Future<Output = laravel::Result<Self>> + Send
     where
-        C: IntoFuture<Output = laravel::Result<Self>> + Send,
-        C::IntoFuture: Send,
+        Self::Key: Nullable,
+        for<'v> Value<'v>: From<Self::Key>,
+        <Self::Create as IntoFuture>::IntoFuture: Send,
     {
         async move {
             let connection = connection::<Self>()?;
             connection
                 .transaction(async |_| {
-                    if let Some(parent) = &parent {
-                        ensure_exists::<Self>(parent).await?;
-                    }
+                    lock_level::<Self>(&connection, parent.as_ref()).await?;
+                    let create = access::set(create, Self::PARENT_ID, parent.clone());
+                    // `place` gives the final position: none the caller set reaches the insert.
+                    let create = access::set(create, Self::POSITION, 0);
                     let node = create.await?;
                     let key = node.key().clone();
+                    if Self::children_of(&key).exists().await? {
+                        return Err(Error::NestedChildren.into());
+                    }
                     place::<Self>(&connection, &key, None, parent.as_ref(), position).await?;
                     insert_paths::<Self>(&connection, &key, parent.as_ref()).await?;
-                    access::query::<Self>().find_or_fail(key).await
+                    lock_node::<Self>(&key).await
                 })
                 .await
         }
@@ -359,17 +370,22 @@ pub trait ClosureTable: Model {
     /// # Errors
     ///
     /// Fails as [`create_node`](Self::create_node) does. Nothing is written then.
-    fn create_tree<C>(
-        nodes: Vec<NewNode<C>>,
+    fn create_tree(
+        nodes: Vec<NewNode<Self::Create>>,
         parent: Option<Self::Key>,
     ) -> impl Future<Output = laravel::Result<Vec<Node<Self>>>> + Send
     where
-        C: IntoFuture<Output = laravel::Result<Self>> + Send + 'static,
-        C::IntoFuture: Send,
+        Self::Key: Nullable,
+        for<'v> Value<'v>: From<Self::Key>,
+        <Self::Create as IntoFuture>::IntoFuture: Send,
     {
         async move {
-            connection::<Self>()?
-                .transaction(async |_| create_level::<Self, C>(nodes, parent).await)
+            let connection = connection::<Self>()?;
+            connection
+                .transaction(async |_| {
+                    lock_level::<Self>(&connection, parent.as_ref()).await?;
+                    create_level::<Self>(nodes, parent).await
+                })
                 .await
         }
     }
@@ -393,30 +409,7 @@ pub trait ClosureTable: Model {
     ) -> impl Future<Output = laravel::Result<()>> + Send {
         let key = self.key().clone();
         async move {
-            let connection = connection::<Self>()?;
-            let moved = connection
-                .transaction(async |_| {
-                    if let Some(parent) = &parent {
-                        if *parent == key {
-                            return Err(Error::MoveUnderSelf.into());
-                        }
-                        ensure_exists::<Self>(parent).await?;
-                        if is_path::<Self>(&key, parent).await? {
-                            return Err(Error::MoveUnderDescendant.into());
-                        }
-                    }
-                    // The stored slot, not the struct's: another write may have moved it.
-                    let current = access::query::<Self>().find_or_fail(key.clone()).await?;
-                    let old = (current.parent_key().cloned(), current.position());
-                    let reparenting = old.0 != parent;
-                    place::<Self>(&connection, &key, Some(old), parent.as_ref(), position).await?;
-                    if reparenting {
-                        move_paths::<Self>(&connection, &key, parent.as_ref()).await?;
-                    }
-                    access::query::<Self>().find_or_fail(key).await
-                })
-                .await?;
-            *self = moved;
+            *self = move_node::<Self>(key, position, parent).await?;
             Ok(())
         }
     }
@@ -446,12 +439,16 @@ pub trait ClosureTable: Model {
         child.move_to(position, Some(self.key().clone()))
     }
 
-    /// Move `children` under this node, in order, from position `from` or after the last child
-    /// when `None`. One transaction moves them all.
+    /// Move `children` under this node, one after another: the first to position `from` (or after
+    /// the last child when `None`), the next to `from + 1`, and so on, as the PHP package's
+    /// `addChildren`. A child already under this node is reordered from its current slot, so
+    /// later moves can shift it. One transaction moves them all, and the structs are refreshed
+    /// once it commits.
     ///
     /// # Errors
     ///
-    /// Fails as [`move_to`](Self::move_to) does. Nothing is written then.
+    /// Fails as [`move_to`](Self::move_to) does. Nothing is written then, and `children` keep the
+    /// values they had.
     fn add_children<'a>(
         &self,
         children: &'a mut [Self],
@@ -459,17 +456,35 @@ pub trait ClosureTable: Model {
     ) -> impl Future<Output = laravel::Result<()>> + Send + 'a {
         let key = self.key().clone();
         async move {
-            connection::<Self>()?
+            let connection = connection::<Self>()?;
+            let moved = connection
                 .transaction(async |_| {
-                    let mut position = from;
-                    for child in children.iter_mut() {
-                        // Boxed: a move nests its own transaction future, which would make this one large.
-                        Box::pin(child.move_to(position, Some(key.clone()))).await?;
-                        position = position.map(|position| position + 1);
+                    // Every lock the moves need, before any of them reads.
+                    lock_level::<Self>(&connection, Some(&key)).await?;
+                    for child in children.iter() {
+                        lock_node::<Self>(child.key()).await?;
                     }
-                    Ok(())
+                    let mut position = from;
+                    for child in children.iter() {
+                        // Boxed: a move nests its own transaction future, which would make this one large.
+                        Box::pin(move_node::<Self>(
+                            child.key().clone(),
+                            position,
+                            Some(key.clone()),
+                        ))
+                        .await?;
+                        position = position.map(|position| position.saturating_add(1));
+                    }
+                    // A later move can shift an earlier child: read every final slot.
+                    let mut moved = Vec::with_capacity(children.len());
+                    for child in children.iter() {
+                        moved.push(lock_node::<Self>(child.key()).await?);
+                    }
+                    Ok(moved)
                 })
-                .await
+                .await?;
+            children.clone_from_slice(&moved);
+            Ok(())
         }
     }
 
@@ -485,9 +500,20 @@ pub trait ClosureTable: Model {
         position: Option<i64>,
     ) -> impl Future<Output = laravel::Result<()>> + Send {
         let parent = self.parent_key().cloned();
+        let key = self.key().clone();
+        let sibling_key = sibling.key().clone();
         async move {
-            sibling.move_to(position, parent).await?;
-            self.refresh_node().await
+            let (moved, refreshed) = connection::<Self>()?
+                .transaction(async |_| {
+                    // Boxed: a move nests its own transaction future, which would make this one large.
+                    let moved = Box::pin(move_node::<Self>(sibling_key, position, parent)).await?;
+                    Ok((moved, lock_node::<Self>(&key).await?))
+                })
+                .await?;
+            // Only once the transaction commits: a rollback leaves both structs as they were.
+            *sibling = moved;
+            *self = refreshed;
+            Ok(())
         }
     }
 
@@ -546,6 +572,7 @@ pub trait ClosureTable: Model {
         from: i64,
         to: Option<i64>,
     ) -> impl Future<Output = laravel::Result<u64>> + Send {
+        let key = self.key().clone();
         let doomed = self
             .children_range(from, to)
             .order_by(Self::POSITION.desc());
@@ -556,9 +583,19 @@ pub trait ClosureTable: Model {
             let connection = connection::<Self>()?;
             connection
                 .transaction(async |_| {
+                    let node = access::query::<Self>()
+                        .filter(Self::META.key.eq(key.clone()))
+                        .lock_for_update()
+                        .first()
+                        .await?;
+                    // A node deleted since the struct was read has no children to remove.
+                    if node.is_none() {
+                        return Ok(0);
+                    }
+                    lock_level::<Self>(&connection, Some(&key)).await?;
                     let mut deleted = 0;
                     // Last first, so each deletion's shift leaves the earlier ones in place.
-                    for child in doomed.get().await? {
+                    for child in doomed.lock_for_update().get().await? {
                         deleted += delete_subtree::<Self>(&connection, child.key(), true).await?;
                     }
                     Ok(deleted)
@@ -624,6 +661,27 @@ fn is_path<M: ClosureTable>(
     async move { paths?.exists().await }
 }
 
+/// [`is_path`] as a locking read, for a write deciding from it: at read committed, and under
+/// MySQL's repeatable read, a locking read sees the latest committed paths (see the README on
+/// PostgreSQL's repeatable read).
+async fn is_path_locked<M: ClosureTable>(
+    connection: &AnyConnection,
+    ancestor: &M::Key,
+    descendant: &M::Key,
+) -> laravel::Result<bool> {
+    let found: Vec<M::Key> = connection
+        .table(M::CLOSURE_TABLE)
+        .select([M::ANCESTOR])
+        .filter(col(M::ANCESTOR).eq(bound::<M>(ancestor)))
+        .filter(col(M::DESCENDANT).eq(bound::<M>(descendant)))
+        .filter(col(M::DEPTH).gt(0))
+        .limit(1)
+        .lock_for_update()
+        .pluck(M::ANCESTOR)
+        .await?;
+    Ok(!found.is_empty())
+}
+
 fn parent_is<M: ClosureTable>(parent: Option<&M::Key>) -> Condition {
     match parent {
         Some(parent) => M::PARENT_ID.eq(parent.clone()),
@@ -646,15 +704,106 @@ fn range<M: ClosureTable>(from: i64, to: Option<i64>) -> Condition {
     }
 }
 
-async fn ensure_exists<M: ClosureTable>(key: &M::Key) -> laravel::Result<()> {
-    let exists = access::query::<M>()
-        .filter(M::META.key.eq(key.clone()))
-        .exists()
-        .await?;
-    if exists {
-        Ok(())
-    } else {
-        Err(Error::ParentNotFound(key.to_string()).into())
+/// Move the node `key` under `parent` at `position`, as [`ClosureTable::move_to`] describes,
+/// and return its stored row. It touches no struct, so a caller's batch that rolls back leaves
+/// the caller's structs as they were.
+async fn move_node<M: ClosureTable>(
+    key: M::Key,
+    position: Option<i64>,
+    parent: Option<M::Key>,
+) -> laravel::Result<M> {
+    let connection = connection::<M>()?;
+    connection
+        .transaction(async |_| {
+            if parent.as_ref() == Some(&key) {
+                return Err(Error::MoveUnderSelf.into());
+            }
+            // The stored slot, not the struct's: another write may have moved it.
+            let current = lock_node::<M>(&key).await?;
+            let old = (current.parent_key().cloned(), current.position());
+            lock_level::<M>(&connection, old.0.as_ref()).await?;
+            lock_level::<M>(&connection, parent.as_ref()).await?;
+            if let Some(parent) = &parent
+                && is_path_locked::<M>(&connection, &key, parent).await?
+            {
+                return Err(Error::MoveUnderDescendant.into());
+            }
+            let reparenting = old.0 != parent;
+            place::<M>(&connection, &key, Some(old), parent.as_ref(), position).await?;
+            if reparenting {
+                move_paths::<M>(&connection, &key, parent.as_ref()).await?;
+            }
+            lock_node::<M>(&key).await
+        })
+        .await
+}
+
+/// Lock the node `key` until the transaction ends, and return its stored row.
+///
+/// Writes take their locks first, so what they decide from (positions, paths, the stored slot)
+/// can't change under them, and every read they decide from is itself a locking read, which
+/// sees the latest committed rows at read committed and under MySQL's repeatable read, even
+/// inside an outer transaction that already read. PostgreSQL's repeatable read and serializable
+/// keep their snapshot for locking reads too; see the README.
+/// Writes also read back the rows they return through it. SQLite has no row locks and
+/// serializes writers instead.
+async fn lock_node<M: ClosureTable>(key: &M::Key) -> laravel::Result<M> {
+    access::query::<M>()
+        .lock_for_update()
+        .find_or_fail(key.clone())
+        .await
+}
+
+/// Lock the level under `parent`: the parent and each of its ancestors, or every root for
+/// `None`, until the transaction ends. Writes under the same parent then run one at a time, and a
+/// move can't race another move into a cycle: a cycle needs one moved node to be an ancestor of
+/// the other's new parent, whose row both lock.
+///
+/// The ancestors are read again until no new one appears, because a move of an ancestor that
+/// commits while this waits changes the path: each read is a new locking statement, which sees it
+/// at read committed and under MySQL's repeatable read (PostgreSQL's repeatable read keeps its
+/// snapshot; see the README).
+async fn lock_level<M: ClosureTable>(
+    connection: &AnyConnection,
+    parent: Option<&M::Key>,
+) -> laravel::Result<()> {
+    let key = M::META.key.name();
+    let Some(parent) = parent else {
+        connection
+            .table(M::META.table)
+            .select([key])
+            .filter(M::PARENT_ID.is_null())
+            .lock_for_update()
+            .pluck::<M::Key>(key)
+            .await?;
+        return Ok(());
+    };
+    let mut locked: HashSet<M::Key> = HashSet::new();
+    loop {
+        let ancestors: Vec<M::Key> = connection
+            .table(M::CLOSURE_TABLE)
+            .filter(col(M::DESCENDANT).eq(bound::<M>(parent)))
+            .lock_for_update()
+            .pluck(M::ANCESTOR)
+            .await?;
+        if ancestors.is_empty() {
+            return Err(Error::ParentNotFound(parent.to_string()).into());
+        }
+        let new: Vec<Expr> = ancestors
+            .into_iter()
+            .filter(|ancestor| locked.insert(ancestor.clone()))
+            .map(|ancestor| bound::<M>(&ancestor))
+            .collect();
+        if new.is_empty() {
+            return Ok(());
+        }
+        connection
+            .table(M::META.table)
+            .select([key])
+            .filter(col(key).is_in(new))
+            .lock_for_update()
+            .pluck::<M::Key>(key)
+            .await?;
     }
 }
 
@@ -683,9 +832,18 @@ async fn place<M: ClosureTable>(
     position: Option<i64>,
 ) -> laravel::Result<()> {
     let column = M::POSITION.name();
+    // One row, read with a lock so it is the latest committed (at read committed, and under
+    // MySQL's repeatable read; `lock_level` already serializes the level). PostgreSQL refuses
+    // `FOR UPDATE` with an aggregate, hence no `max`.
     let last_other = others_under::<M>(connection, key, parent)
-        .max::<i64>(column)
-        .await?;
+        .select([column])
+        .order_by(col(column).desc())
+        .limit(1)
+        .lock_for_update()
+        .pluck::<i64>(column)
+        .await?
+        .into_iter()
+        .next();
     let same_parent = old
         .as_ref()
         .filter(|(old_parent, _)| old_parent.as_ref() == parent);
@@ -821,41 +979,64 @@ async fn move_paths<M: ClosureTable>(
     Ok(())
 }
 
+/// The most keys one statement of [`delete_subtree`] binds, well under every driver's limit
+/// (SQLite's default is 32766).
+const DELETE_CHUNK: usize = 500;
+
 /// Delete the descendants of `key`, and `key` too when `with_self`, closing the gap it leaves.
 async fn delete_subtree<M: ClosureTable>(
     connection: &AnyConnection,
     key: &M::Key,
     with_self: bool,
 ) -> laravel::Result<u64> {
-    let node = access::query::<M>().find_or_fail(key.clone()).await?;
+    let node = lock_node::<M>(key).await?;
+    lock_level::<M>(connection, node.parent_key()).await?;
     let depth = if with_self {
         col(M::DEPTH).ge(0)
     } else {
         col(M::DEPTH).gt(0)
     };
-    let doomed: Vec<M::Key> = connection
+    let doomed: Vec<(M::Key, i64)> = connection
         .table(M::CLOSURE_TABLE)
+        .select([M::DESCENDANT, M::DEPTH])
         .filter(col(M::ANCESTOR).eq(bound::<M>(key)))
         .filter(depth)
-        .pluck(M::DESCENDANT)
+        .lock_for_update()
+        .get::<(M::Key, i64)>()
         .await?;
-    if doomed.is_empty() {
-        return Ok(0);
-    }
-    // Counted from the keys: a `parent_id` that cascades removes some rows before the statement
-    // reaches them, and drivers don't count those.
     let deleted = u64::try_from(doomed.len()).unwrap_or(u64::MAX);
-    let doomed: Vec<Expr> = doomed.iter().map(bound::<M>).collect();
-    connection
-        .table(M::CLOSURE_TABLE)
-        .filter(col(M::DESCENDANT).is_in(doomed.clone()))
-        .delete()
-        .await?;
-    connection
-        .table(M::META.table)
-        .filter(col(M::META.key.name()).is_in(doomed))
-        .delete()
-        .await?;
+    // In chunks, so no statement binds more values than a driver allows. The paths go first, so
+    // no closure row is left pointing at a deleted node whatever the closure table's foreign keys
+    // do. Then the nodes go from the deepest level up: every child of a doomed node is doomed and
+    // deeper, so it is already gone, the `parent_id` cascade never finds a row (MySQL stops it at
+    // 15 levels), and no `parent_id` changes on the way.
+    let mut levels: BTreeMap<i64, Vec<Expr>> = BTreeMap::new();
+    for (descendant, depth) in &doomed {
+        levels
+            .entry(*depth)
+            .or_default()
+            .push(bound::<M>(descendant));
+    }
+    let keys: Vec<Expr> = doomed
+        .iter()
+        .map(|(descendant, _)| bound::<M>(descendant))
+        .collect();
+    for chunk in keys.chunks(DELETE_CHUNK) {
+        connection
+            .table(M::CLOSURE_TABLE)
+            .filter(col(M::DESCENDANT).is_in(chunk.to_vec()))
+            .delete()
+            .await?;
+    }
+    for level in levels.values().rev() {
+        for chunk in level.chunks(DELETE_CHUNK) {
+            connection
+                .table(M::META.table)
+                .filter(col(M::META.key.name()).is_in(chunk.to_vec()))
+                .delete()
+                .await?;
+        }
+    }
     if with_self {
         others_under::<M>(connection, key, node.parent_key())
             .filter(col(M::POSITION.name()).gt(node.position()))
@@ -868,17 +1049,20 @@ async fn delete_subtree<M: ClosureTable>(
 type LevelFuture<M> = Pin<Box<dyn Future<Output = laravel::Result<Vec<Node<M>>>> + Send>>;
 
 /// Create one level of a [`NewNode`] list under `parent`, then each node's children.
-fn create_level<M, C>(nodes: Vec<NewNode<C>>, parent: Option<M::Key>) -> LevelFuture<M>
+fn create_level<M: ClosureTable>(
+    nodes: Vec<NewNode<M::Create>>,
+    parent: Option<M::Key>,
+) -> LevelFuture<M>
 where
-    M: ClosureTable,
-    C: IntoFuture<Output = laravel::Result<M>> + Send + 'static,
-    C::IntoFuture: Send,
+    M::Key: Nullable,
+    for<'v> Value<'v>: From<M::Key>,
+    <M::Create as IntoFuture>::IntoFuture: Send,
 {
     Box::pin(async move {
         let mut created = Vec::with_capacity(nodes.len());
         for node in nodes {
             let model = M::create_node(node.create, parent.clone(), None).await?;
-            let children = create_level::<M, C>(node.children, Some(model.key().clone())).await?;
+            let children = create_level::<M>(node.children, Some(model.key().clone())).await?;
             created.push(Node { model, children });
         }
         Ok(created)
