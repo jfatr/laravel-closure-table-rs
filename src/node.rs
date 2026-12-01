@@ -228,21 +228,6 @@ pub trait ClosureTable: Model {
     // Reads
     // ---------------------------------------------------------------------------------------
 
-    /// The node's parent, or `None` for a root.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the query fails.
-    fn parent(&self) -> impl Future<Output = laravel::Result<Option<Self>>> + Send {
-        let parent = self.parent_key().cloned();
-        async move {
-            match parent {
-                Some(parent) => access::query::<Self>().find(parent).await,
-                None => Ok(None),
-            }
-        }
-    }
-
     /// How many ancestors the node has: 0 for a root.
     ///
     /// # Errors

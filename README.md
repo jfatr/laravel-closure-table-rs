@@ -13,6 +13,20 @@ any depth, and every write keeps both tables in sync inside one transaction.
 - Nest flat lists into trees that serialize with a `children` array.
 - A migration helper and a migration stub.
 
+## Why a crate
+
+laravel-rust, Rust and crates.io were checked first; this crate ports only what none of them
+covers.
+
+| Need | Native coverage |
+| --- | --- |
+| Parent of a node | Yes: a self-referencing `#[belongs_to(foreign_key = "parent_id")] parent: BelongsTo<Option<Category>>` (`category.parent().first()`, eager `with`). This crate doesn't duplicate it. |
+| Children of a node | Partly: `#[has_many(foreign_key = "parent_id")]` lists them, but knows nothing of positions (`child_at`, siblings, ranges). |
+| Ancestors / descendants at any depth | No builder support: only a hand-written `WITH RECURSIVE` through `db::query!`, which re-walks the tree on every read and returns rows, not models. |
+| Keeping a closure table in sync on create, move and delete | No. |
+| Contiguous sibling positions, subtree moves, cycle checks | No. |
+| Existing Rust crate | None on crates.io implements closure tables (searched `closure table`, `closure-table`, `nested set`). |
+
 ## Installation
 
 ```toml
@@ -49,7 +63,7 @@ cascade the node's deletes. `parent_id` cascades too, so deleting a row removes 
 ## Model
 
 ```rust
-use laravel::model::{Column, model};
+use laravel::model::{BelongsTo, Column, model};
 use laravel_closure_table::ClosureTable;
 
 #[model]
@@ -59,6 +73,9 @@ pub struct Category {
     pub parent_id: Option<i64>,
     #[default]
     pub position: i64,
+    // The framework's own relation gives the parent; the crate doesn't repeat it.
+    #[belongs_to(foreign_key = "parent_id")]
+    pub parent: BelongsTo<Option<Category>>,
 }
 
 impl ClosureTable for Category {
@@ -133,7 +150,7 @@ Queries read the node's parent and position from the struct. `move_to`, `add_sib
 | `class Category extends Entity`, `$closure` model | `impl ClosureTable for Category` with `CLOSURE_TABLE`, `PARENT_ID`, `POSITION` | No closure model: the closure table is written with the query builder. Column names are constants. |
 | `closuretable:make` command | `create_tree_tables`, `node_columns`, `create_closure_table`, `MIGRATION_STUB` | Generates no model file. |
 | `isRoot()`, `isParent()` | `is_root()`, `has_children().await` | |
-| `getParent()`, `parent()` | `parent().await` | |
+| `getParent()`, `parent()` | Not in the crate: the model's own `#[belongs_to]` relation, `parent().first().await` | Native laravel-rust. |
 | `ancestors()`, `ancestorsWithSelf()`, `ancestorsOf($id)`, `ancestorsWithSelfOf($id)` | `ancestors()`, `ancestors_with_self()`, `ancestors_of(&id)`, `ancestors_with_self_of(&id)` | Builders; `getAncestors`, `countAncestors`, `hasAncestors`, `getAncestorsWhere` are `.get()`, `.count()`, `.exists()`, `.filter(..)` on them. |
 | `descendants*()` and `getDescendants*` | `descendants()`, `descendants_with_self()`, `descendants_of(&id)`, `descendants_with_self_of(&id)` | Same. Filtered with a key subquery instead of a join, so no closure columns leak into the model's columns. |
 | `getAncestorsTree()`, `getDescendantsTree()` | `ancestors_tree()`, `descendants_tree()` | |

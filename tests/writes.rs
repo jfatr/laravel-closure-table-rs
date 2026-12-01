@@ -173,7 +173,7 @@ async fn move_to_puts_the_node_under_the_parent() {
             let mut child = find(2).await;
             child.move_to(Some(0), Some(1)).await.unwrap();
             assert_eq!((child.parent_id, child.position), (Some(1), 0));
-            assert_eq!(child.parent().await.unwrap().unwrap().id, 1);
+            assert_eq!(child.parent().first().await.unwrap().unwrap().id, 1);
             // The roots after 2 move up to close the gap.
             assert_eq!(find(3).await.position, 1);
             assert_eq!(find(9).await.position, 7);

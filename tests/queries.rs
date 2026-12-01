@@ -109,10 +109,10 @@ async fn parents_and_roots() {
         .scope(async || {
             let child = find(10).await;
             assert!(!child.is_root());
-            assert_eq!(child.parent().await.unwrap().unwrap().id, 9);
+            assert_eq!(child.parent().first().await.unwrap().unwrap().id, 9);
             let root = find(9).await;
             assert!(root.is_root());
-            assert!(root.parent().await.unwrap().is_none());
+            assert!(root.parent().first().await.unwrap().is_none());
             assert_eq!(
                 ids(&Entity::roots().get().await.unwrap()),
                 [1, 2, 3, 4, 5, 6, 7, 8, 9]

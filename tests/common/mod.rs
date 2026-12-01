@@ -1,7 +1,7 @@
 #![allow(dead_code, missing_docs)]
 
 use laravel::db::{self, col};
-use laravel::model::{Column, model};
+use laravel::model::{BelongsTo, Column, model};
 use laravel::{Application, db::Migrations};
 use laravel_closure_table::ClosureTable;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,6 +14,9 @@ pub struct Entity {
     pub parent_id: Option<i64>,
     #[default]
     pub position: i64,
+    /// The framework's own relation covers the parent: no crate method needed.
+    #[belongs_to(foreign_key = "parent_id")]
+    pub parent: BelongsTo<Option<Entity>>,
 }
 
 impl ClosureTable for Entity {
