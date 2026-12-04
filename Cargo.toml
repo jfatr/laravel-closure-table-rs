@@ -5,10 +5,10 @@ edition = "2024"
 rust-version = "1.99"
 license = "MIT"
 description = "Closure table hierarchies for laravel-rust models: ancestors, descendants, siblings, moves and trees, port of franzose/closure-table"
+repository = "https://github.com/jfatr/laravel-closure-table-rs"
 readme = "README.md"
 keywords = ["laravel", "closure-table", "tree", "hierarchy", "database"]
 categories = ["database", "web-programming"]
-publish = false
 
 [lib]
 name = "laravel_closure_table"

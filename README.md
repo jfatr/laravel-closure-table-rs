@@ -32,7 +32,7 @@ covers.
 ```toml
 [dependencies]
 laravel = { package = "laravel-rust", version = "0.1", features = ["database-sqlite"] }
-laravel-closure-table = { git = "…" } # not published yet
+laravel-closure-table = "0.1"
 ```
 
 The crate uses whichever database driver your application enables on `laravel`. To build it on
