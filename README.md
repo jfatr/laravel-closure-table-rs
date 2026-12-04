@@ -31,8 +31,8 @@ covers.
 
 ```toml
 [dependencies]
-laravel = { package = "laravel-rust", version = "0.1", features = ["database-sqlite"] }
-laravel-closure-table = "0.1"
+laravel = { package = "laravel-rust", version = "0.2", features = ["database-sqlite"] }
+laravel-closure-table = "0.2"
 ```
 
 The crate uses whichever database driver your application enables on `laravel`. To build it on

@@ -1,8 +1,8 @@
 #![allow(dead_code, missing_docs)]
 
+use laravel::Application;
 use laravel::db::{self, col};
 use laravel::model::{BelongsTo, Column, HasMany, model};
-use laravel::{Application, db::Migrations};
 use laravel_closure_table::ClosureTable;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,9 +28,7 @@ impl ClosureTable for Entity {
     const POSITION: Column<Self, i64> = Entity::position;
 }
 
-pub fn migrations() -> Migrations {
-    db::migrations!("tests/migrations")
-}
+db::migrations!(pub fn migrations = "tests/migrations");
 
 /// An application on in-memory SQLite with the PHP package's fixture tree:
 ///
