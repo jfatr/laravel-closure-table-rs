@@ -213,4 +213,14 @@ scripts/check
 ```
 
 runs formatting, clippy (pedantic, `-D warnings`), the integration tests on in-memory SQLite,
-doctests and docs. See [AGENTS.md](AGENTS.md) for the conventions.
+doctests and docs. The same integration tests run on PostgreSQL or MySQL when a server URL is set,
+with the driver's feature and one thread (every test refreshes the one server database):
+
+```sh
+POSTGRES_URL=postgres://postgres:postgres@localhost/closure_table \
+    cargo test --features database-postgres -- --test-threads=1
+MYSQL_URL=mysql://root:root@localhost/closure_table \
+    cargo test --features database-mysql -- --test-threads=1
+```
+
+See [AGENTS.md](AGENTS.md) for the conventions.
