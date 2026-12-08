@@ -30,46 +30,68 @@ impl ClosureTable for Entity {
 
 db::migrations!(pub fn migrations = "tests/migrations");
 
-/// An application on in-memory SQLite with the PHP package's fixture tree:
+/// An application with the PHP package's fixture tree:
 ///
 /// ```text
 /// 1 2 3 4 5 6 7 8      roots at positions 0..=7
 /// 9 > 10 > 11 > 12     9 is the root at position 8
 /// 9 > 13, 9 > 14, 9 > 15
 /// ```
+///
+/// It runs on PostgreSQL when `POSTGRES_URL` is set, else on MySQL when `MYSQL_URL` is set, else
+/// on in-memory SQLite. A server run needs the driver's feature and `--test-threads=1`.
 pub fn app() -> Application {
-    Application::configure()
-        .for_testing("./")
-        .with_env("DB_CONNECTION", "sqlite")
-        .with_env("DATABASE_URL", "sqlite::memory:")
-        .with_migrations(migrations())
-        .refresh_database()
-        .seed(seed)
-        .create()
+    configure().seed(seed).create()
 }
 
-/// An application with empty tables.
+/// An application with empty tables, on the same database as [`app`].
 pub fn empty_app() -> Application {
+    configure().create()
+}
+
+fn configure() -> laravel::foundation::ApplicationBuilder {
+    let (connection, url) = if let Ok(url) = std::env::var("POSTGRES_URL") {
+        ("pgsql", url)
+    } else if let Ok(url) = std::env::var("MYSQL_URL") {
+        ("mysql", url)
+    } else {
+        ("sqlite", "sqlite::memory:".to_owned())
+    };
     Application::configure()
         .for_testing("./")
-        .with_env("DB_CONNECTION", "sqlite")
-        .with_env("DATABASE_URL", "sqlite::memory:")
+        .with_env("DB_CONNECTION", connection)
+        .with_env("DATABASE_URL", url)
         .with_migrations(migrations())
         .refresh_database()
-        .create()
 }
 
 async fn seed() -> laravel::Result<()> {
+    // Explicit ids: on PostgreSQL and MySQL the database outlives each test, and its
+    // auto-increment keeps counting, so generated ids would drift from the ids the tests name.
     for index in 1..=9 {
-        create(&format!("Entity {index}"), None).await?;
+        seed_node(index, None).await?;
     }
-    create("Entity 10", Some(9)).await?;
-    create("Entity 11", Some(10)).await?;
-    create("Entity 12", Some(11)).await?;
+    seed_node(10, Some(9)).await?;
+    seed_node(11, Some(10)).await?;
+    seed_node(12, Some(11)).await?;
     for index in 13..=15 {
-        create(&format!("Entity {index}"), Some(9)).await?;
+        seed_node(index, Some(9)).await?;
+    }
+    // MySQL moves its auto-increment past an explicit id; PostgreSQL's sequence needs a nudge so
+    // the nodes a test creates don't reuse the seeded ids.
+    let connection = db::default_connection()?;
+    if connection.driver() == db::Driver::Postgres {
+        connection
+            .query("select setval(pg_get_serial_sequence('entities', 'id'), 15)")
+            .select()
+            .await?;
     }
     Ok(())
+}
+
+async fn seed_node(id: i64, parent: Option<i64>) -> laravel::Result<Entity> {
+    let title = format!("Entity {id}");
+    Entity::create_node(Entity::create().id(id).title(title), parent, None).await
 }
 
 /// Append a node titled `title` under `parent`.
