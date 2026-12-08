@@ -18,10 +18,10 @@ every change against these rules.
 
 ## laravel-rust
 
-7. Depend on `laravel-rust` with a caret requirement (`version = "0.2"`), never an exact pin (`=0.2.x`).
+7. Depend on `laravel-rust` with a caret requirement (`version = "0.3"`), never an exact pin (`=0.3.x`).
 8. Use the framework's public facade (`laravel::…`). A `#[doc(hidden)]` item is allowed only when no public API
    does the same thing generically, and only in `src/access.rs`, which says why.
-9. Reuse what the framework owns: model queries, `AnyConnection::transaction`, `insert_using`, schema blueprints,
+9. Reuse what the framework owns: model queries, `Connection::transaction`, `insert_using`, schema blueprints,
    `laravel::errors::Status`.
 10. Database work goes through the query builder with bound values, never SQL built from values. Column and
     table names come from the model's constants.

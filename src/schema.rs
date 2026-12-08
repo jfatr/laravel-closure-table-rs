@@ -1,6 +1,6 @@
 //! Migrations for a tree: the node columns and the closure table.
 
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 use laravel::db::schema::Blueprint;
 
 /// The migration that [`create_tree_tables`] expects, ready to copy into `database/migrations`
@@ -13,7 +13,7 @@ pub const MIGRATION_STUB: &str = include_str!("../stubs/migration.stub");
 /// among siblings, starting at 0.
 ///
 /// ```no_run
-/// # async fn migrate(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+/// # async fn migrate(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
 /// tx.schema()
 ///     .create("categories", |table| {
 ///         table.id();
@@ -43,7 +43,7 @@ pub fn node_columns(table: &mut Blueprint, nodes: &str) {
 ///
 /// Fails when the table can't be created.
 pub async fn create_closure_table(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     closure: &str,
     nodes: &str,
 ) -> laravel::Result<()> {
@@ -72,7 +72,7 @@ pub async fn create_closure_table(
 ///
 /// ```no_run
 /// // database/migrations/2026_12_01_000000_create_categories_table.rs
-/// pub async fn migrate(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+/// pub async fn migrate(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
 ///     laravel_closure_table::create_tree_tables(tx, "categories", "category_closure", |table| {
 ///         table.string("name");
 ///     })
@@ -84,7 +84,7 @@ pub async fn create_closure_table(
 ///
 /// Fails when a table can't be created.
 pub async fn create_tree_tables(
-    tx: &mut AnyTransaction<'_>,
+    tx: &mut Transaction<'_>,
     nodes: &str,
     closure: &str,
     columns: impl FnOnce(&mut Blueprint),

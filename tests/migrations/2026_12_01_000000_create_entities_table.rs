@@ -1,4 +1,4 @@
-pub async fn migrate(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
     laravel_closure_table::create_tree_tables(tx, "entities", "entities_closure", |table| {
         table.string("title");
         // The crate never stores a negative position: a create that carried one to the insert

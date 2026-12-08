@@ -31,8 +31,8 @@ covers.
 
 ```toml
 [dependencies]
-laravel = { package = "laravel-rust", version = "0.2", features = ["database-sqlite"] }
-laravel-closure-table = "0.2"
+laravel = { package = "laravel-rust", version = "0.3", features = ["database-sqlite"] }
+laravel-closure-table = "0.3"
 ```
 
 The crate uses whichever database driver your application enables on `laravel`. To build it on
@@ -46,7 +46,7 @@ closure table; `MIGRATION_STUB` holds the same file ready to copy, as the PHP pa
 
 ```rust
 // database/migrations/2026_12_01_000000_create_categories_table.rs
-pub async fn migrate(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
     laravel_closure_table::create_tree_tables(tx, "categories", "category_closure", |table| {
         table.string("name");
     })

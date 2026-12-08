@@ -1,6 +1,6 @@
 [package]
 name = "laravel-closure-table"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -14,8 +14,8 @@ categories = ["database", "web-programming"]
 name = "laravel_closure_table"
 
 [dependencies]
-# Caret requirement on purpose: an exact pin (`=0.2.x`) can't be combined with apps on newer patches.
-laravel = { package = "laravel-rust", version = "0.2", default-features = false, features = ["database"] }
+# Caret requirement on purpose: an exact pin (`=0.3.x`) can't be combined with apps on newer patches.
+laravel = { package = "laravel-rust", version = "0.3", default-features = false, features = ["database"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 
@@ -28,7 +28,7 @@ database-postgres = ["laravel/database-postgres"]
 database-mysql = ["laravel/database-mysql"]
 
 [dev-dependencies]
-laravel = { package = "laravel-rust", version = "0.2", default-features = false, features = ["database-sqlite"] }
+laravel = { package = "laravel-rust", version = "0.3", default-features = false, features = ["database-sqlite"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 

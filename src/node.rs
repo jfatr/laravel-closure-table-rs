@@ -3,7 +3,7 @@
 use crate::Error;
 use crate::access;
 use crate::tree::{NewNode, Node, to_tree};
-use laravel::db::{self, AnyConnection, Builder, Condition, Expr, Nullable, Value, Values, col};
+use laravel::db::{self, Builder, Condition, Connection, Expr, Nullable, Value, Values, col};
 use laravel::model::{Column, Model};
 use std::collections::{BTreeMap, HashSet};
 use std::future::{Future, IntoFuture};
@@ -610,7 +610,7 @@ pub trait ClosureTable: Model {
 // -------------------------------------------------------------------------------------------
 
 /// The connection the model's queries run on.
-fn connection<M: Model>() -> laravel::Result<AnyConnection> {
+fn connection<M: Model>() -> laravel::Result<Connection> {
     match M::META.connection {
         Some(name) => db::connection(name),
         None => db::default_connection(),
@@ -665,7 +665,7 @@ fn is_path<M: ClosureTable>(
 /// MySQL's repeatable read, a locking read sees the latest committed paths (see the README on
 /// PostgreSQL's repeatable read).
 async fn is_path_locked<M: ClosureTable>(
-    connection: &AnyConnection,
+    connection: &Connection,
     ancestor: &M::Key,
     descendant: &M::Key,
 ) -> laravel::Result<bool> {
@@ -764,7 +764,7 @@ async fn lock_node<M: ClosureTable>(key: &M::Key) -> laravel::Result<M> {
 /// at read committed and under MySQL's repeatable read (PostgreSQL's repeatable read keeps its
 /// snapshot; see the README).
 async fn lock_level<M: ClosureTable>(
-    connection: &AnyConnection,
+    connection: &Connection,
     parent: Option<&M::Key>,
 ) -> laravel::Result<()> {
     let key = M::META.key.name();
@@ -809,7 +809,7 @@ async fn lock_level<M: ClosureTable>(
 
 /// The rows of the node table under `parent`, other than the node `key`, on `connection`.
 fn others_under<M: ClosureTable>(
-    connection: &AnyConnection,
+    connection: &Connection,
     key: &M::Key,
     parent: Option<&M::Key>,
 ) -> Builder {
@@ -825,7 +825,7 @@ fn others_under<M: ClosureTable>(
 /// Positions are clamped to `0..=latest`, where `latest` is one past the last other sibling, as
 /// the PHP package's `saving` hook does.
 async fn place<M: ClosureTable>(
-    connection: &AnyConnection,
+    connection: &Connection,
     key: &M::Key,
     old: Option<(Option<M::Key>, i64)>,
     parent: Option<&M::Key>,
@@ -899,7 +899,7 @@ async fn place<M: ClosureTable>(
 /// Insert the paths of a new leaf `key`: itself at depth 0, and each ancestor of `parent` (with
 /// `parent` itself) one level deeper, as the PHP package's `insertNode`.
 async fn insert_paths<M: ClosureTable>(
-    connection: &AnyConnection,
+    connection: &Connection,
     key: &M::Key,
     parent: Option<&M::Key>,
 ) -> laravel::Result<()> {
@@ -930,7 +930,7 @@ async fn insert_paths<M: ClosureTable>(
 /// Detach the subtree of `key` from its old ancestors and attach it under `parent`, as the PHP
 /// package's `moveNodeTo`. The paths inside the subtree stay.
 async fn move_paths<M: ClosureTable>(
-    connection: &AnyConnection,
+    connection: &Connection,
     key: &M::Key,
     parent: Option<&M::Key>,
 ) -> laravel::Result<()> {
@@ -985,7 +985,7 @@ const DELETE_CHUNK: usize = 500;
 
 /// Delete the descendants of `key`, and `key` too when `with_self`, closing the gap it leaves.
 async fn delete_subtree<M: ClosureTable>(
-    connection: &AnyConnection,
+    connection: &Connection,
     key: &M::Key,
     with_self: bool,
 ) -> laravel::Result<u64> {
