@@ -47,9 +47,12 @@ impl<M: ClosureTable> Node<M> {
     /// The node and every loaded descendant, depth first, parents before their children.
     #[must_use]
     pub fn flatten(&self) -> Vec<&M> {
-        let mut models = vec![&self.model];
-        for child in &self.children {
-            models.extend(child.flatten());
+        let mut models = Vec::new();
+        let mut pending = vec![self];
+        while let Some(node) = pending.pop() {
+            models.push(&node.model);
+            // Visit the first sibling first on the LIFO stack.
+            pending.extend(node.children.iter().rev());
         }
         models
     }
