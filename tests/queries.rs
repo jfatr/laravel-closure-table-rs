@@ -4,7 +4,7 @@
 
 mod common;
 use common::*;
-use laravel_closure_table::{ClosureTable, to_tree};
+use laravel_closure_table::{ClosureTable, Node, to_tree};
 
 #[tokio::test]
 async fn the_seeded_fixture_is_a_consistent_tree() {
@@ -185,6 +185,50 @@ async fn the_tree_nests_every_node_under_its_parent() {
             let json = serde_json::to_value(nine).unwrap();
             assert_eq!(json["id"], 9);
             assert_eq!(json["children"][0]["children"][0]["title"], "Entity 11");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn flattening_a_deep_tree_does_not_recurse() {
+    const DEPTH: i64 = 10_000;
+    app()
+        .scope(async || {
+            let seed = find(1).await.without_relations();
+            // Built deepest first, so the chain needs no recursion either.
+            let mut chain: Option<Node<Entity>> = None;
+            for id in (0..DEPTH).rev() {
+                let mut model = seed.without_relations();
+                model.id = id;
+                model.parent_id = id.checked_sub(1);
+                chain = Some(Node {
+                    model,
+                    children: chain.into_iter().collect(),
+                });
+            }
+            let mut chain = chain.unwrap();
+
+            // A recursive flatten overflows this stack at this depth.
+            let flattened = std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .stack_size(64 * 1024)
+                    .spawn_scoped(scope, || {
+                        chain
+                            .flatten()
+                            .iter()
+                            .map(|entity| entity.id)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap()
+                    .join()
+                    .unwrap()
+            });
+            assert_eq!(flattened, (0..DEPTH).collect::<Vec<_>>());
+
+            // The derived drop of a node is recursive: take the chain apart level by level.
+            while let Some(child) = chain.children.pop() {
+                chain = child;
+            }
         })
         .await;
 }
