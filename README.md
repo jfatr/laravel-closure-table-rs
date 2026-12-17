@@ -31,8 +31,8 @@ covers.
 
 ```toml
 [dependencies]
-laravel = { package = "laravel-rust", version = "0.3", features = ["database-sqlite"] }
-laravel-closure-table = "0.3"
+laravel = { package = "laravel-rust", version = "0.4", features = ["database-sqlite"] }
+laravel-closure-table = "0.4"
 ```
 
 The crate uses whichever database driver your application enables on `laravel`. To build it on
@@ -160,7 +160,9 @@ ancestors (every root at the top level). Concurrent writes under the same parent
 could form a cycle together, run one after the other. Two writes that lock in a different order
 may end with the database's deadlock error and a rollback; retry them, for example with
 `transaction_with_attempts`. On PostgreSQL, two roots created at once on a table with no rows at
-all have nothing to lock and may share a position.
+all have nothing to lock and may share a position. SQLite has no row locks: laravel-rust begins
+its transactions there with `BEGIN IMMEDIATE`, so a write takes the database's write lock before it
+reads and concurrent writes wait for one another, up to the connection's busy timeout.
 
 On PostgreSQL, run every transaction that writes the tree at `READ COMMITTED` (the default), or
 every one at `SERIALIZABLE`. `REPEATABLE READ` and `SERIALIZABLE` keep the snapshot the

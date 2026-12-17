@@ -517,7 +517,9 @@ pub trait ClosureTable: Model {
         }
     }
 
-    /// Reload the node's columns from the database.
+    /// Reload the node's columns from the database. It reads from the connection's writer, as
+    /// laravel-rust's `refresh` does, so a read replica that lags behind can't hand back the slot
+    /// a write just changed.
     ///
     /// # Errors
     ///
@@ -525,7 +527,10 @@ pub trait ClosureTable: Model {
     fn refresh_node(&mut self) -> impl Future<Output = laravel::Result<()>> + Send {
         let key = self.key().clone();
         async move {
-            *self = access::query::<Self>().find_or_fail(key).await?;
+            *self = access::query::<Self>()
+                .use_write_connection()
+                .find_or_fail(key)
+                .await?;
             Ok(())
         }
     }
