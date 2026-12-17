@@ -39,7 +39,9 @@ every change against these rules.
 
 14. A bug fix comes with a regression test. Integration tests run a real laravel-rust application on in-memory
     SQLite (`tests/common`); the same tests run on PostgreSQL or MySQL when `POSTGRES_URL` or `MYSQL_URL` is
-    set (`common::app`, with the driver's feature and `--test-threads=1`). Every write test ends with
+    set (`common::app`, with the driver's feature and `--test-threads=1`). A test that needs a second database,
+    such as a read replica (`tests/replicas.rs`), runs on two SQLite files whatever the environment, and says so
+    in its module docs. Every write test ends with
     `assert_consistent()`. A test of a write that goes around the crate (a raw delete) ends with
     `assert_paths_consistent()` and asserts the positions it leaves.
 15. A change to the public API updates the README example and the comparison table.

@@ -1,4 +1,5 @@
-//! A connection with a read replica. SQLite only: the writer and the replica are two files.
+//! A connection with a read replica. SQLite only, whatever `POSTGRES_URL` or `MYSQL_URL` say
+//! (AGENTS.md, rule 14): the writer and the replica are two files.
 
 mod common;
 
