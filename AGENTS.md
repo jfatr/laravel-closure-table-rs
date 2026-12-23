@@ -18,7 +18,7 @@ every change against these rules.
 
 ## laravel-rust
 
-7. Depend on `laravel-rust` with a caret requirement (`version = "0.4"`), never an exact pin (`=0.4.x`).
+7. Depend on `laravel-rust` with a caret requirement (`version = "0.5"`), never an exact pin (`=0.5.x`).
 8. Use the framework's public facade (`laravel::…`). A `#[doc(hidden)]` item is allowed only when no public API
    does the same thing generically, and only in `src/access.rs`, which says why.
 9. Reuse what the framework owns: model queries, `Connection::transaction`, `insert_using`, schema blueprints,
@@ -26,7 +26,9 @@ every change against these rules.
 10. Database work goes through the query builder with bound values, never SQL built from values. Column and
     table names come from the model's constants.
 11. Every write runs in one transaction on the model's connection and leaves the tree consistent: the closure
-    table holds exactly the paths `parent_id` implies, and siblings sit at positions `0..n`.
+    table holds exactly the paths `parent_id` implies, and siblings sit at positions `0..n`. The
+    framework repeats a query that loses its connection outside a transaction, so no query of a write may run
+    outside the write's own.
 12. Keep SQL portable across SQLite, PostgreSQL and MySQL (for example, MySQL refuses a `delete` whose subquery
     reads the same table without a derived table).
 
@@ -41,7 +43,8 @@ every change against these rules.
     SQLite (`tests/common`); the same tests run on PostgreSQL or MySQL when `POSTGRES_URL` or `MYSQL_URL` is
     set (`common::app`, with the driver's feature and `--test-threads=1`). A test that needs a second database,
     such as a read replica (`tests/replicas.rs`), runs on two SQLite files whatever the environment, and says so
-    in its module docs. Every write test ends with
+    in its module docs. A test that loses the connection (`tests/lost_connections.rs`) needs one of the
+    servers, and prints `SKIPPED` on SQLite; a new write gets a test there. Every write test ends with
     `assert_consistent()`. A test of a write that goes around the crate (a raw delete) ends with
     `assert_paths_consistent()` and asserts the positions it leaves.
 15. A change to the public API updates the README example and the comparison table.
