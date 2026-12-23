@@ -31,9 +31,11 @@ covers.
 
 ```toml
 [dependencies]
-laravel = { package = "laravel-rust", version = "0.4", features = ["database-sqlite"] }
-laravel-closure-table = "0.4"
+laravel = { package = "laravel-rust", version = "0.5", features = ["database-sqlite"] }
+laravel-closure-table = "0.5"
 ```
+
+Applications on laravel-rust 0.4 stay on `laravel-closure-table = "0.4"`.
 
 The crate uses whichever database driver your application enables on `laravel`. To build it on
 its own, enable one of its `database-sqlite`, `database-postgres` or `database-mysql` features.
@@ -164,6 +166,13 @@ all have nothing to lock and may share a position. SQLite has no row locks: lara
 its transactions there with `BEGIN IMMEDIATE`, so a write takes the database's write lock before it
 reads and concurrent writes wait for one another, up to the connection's busy timeout.
 
+laravel-rust runs a query again when its connection drops, but never inside a transaction, so no
+part of a tree write runs twice. A write that loses its connection fails with an error that
+`laravel::db::is_lost_connection` recognizes, and the database rolls it back. The exception is a
+connection lost during the commit: the write returns the same error, but may have been stored.
+Read the tree before you repeat it, because a second `create_node` adds another node, and a second
+`remove_child` removes the child that took the first one's position.
+
 On PostgreSQL, run every transaction that writes the tree at `READ COMMITTED` (the default), or
 every one at `SERIALIZABLE`. `REPEATABLE READ` and `SERIALIZABLE` keep the snapshot the
 transaction started with, even for locking reads, so a sibling another write committed since
@@ -224,5 +233,9 @@ POSTGRES_URL=postgres://postgres:postgres@localhost/closure_table \
 MYSQL_URL=mysql://root:root@localhost/closure_table \
     cargo test --features database-mysql -- --test-threads=1
 ```
+
+`tests/lost_connections.rs` loses the connection at every message of each write, which needs one of
+those servers: on SQLite those tests print `SKIPPED`. They drop and create the `entities` and
+`entities_closure` tables of the database the URL names, so give them one of their own.
 
 See [AGENTS.md](AGENTS.md) for the conventions.
