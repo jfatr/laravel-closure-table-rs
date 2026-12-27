@@ -31,8 +31,8 @@ covers.
 
 ```toml
 [dependencies]
-laravel = { package = "laravel-rust", version = "0.5", features = ["database-sqlite"] }
-laravel-closure-table = "0.5"
+laravel = { package = "laravel-rust", version = "0.7", features = ["database-sqlite"] }
+laravel-closure-table = "0.6"
 ```
 
 Applications on laravel-rust 0.4 stay on `laravel-closure-table = "0.4"`.
